@@ -1,7 +1,0 @@
-/Users/sosokker/personal/project/epubtomd/target/debug/deps/pbkdf2-06d181f6a8132960.d: /Users/sosokker/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pbkdf2-0.12.2/src/lib.rs
-
-/Users/sosokker/personal/project/epubtomd/target/debug/deps/libpbkdf2-06d181f6a8132960.rlib: /Users/sosokker/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pbkdf2-0.12.2/src/lib.rs
-
-/Users/sosokker/personal/project/epubtomd/target/debug/deps/libpbkdf2-06d181f6a8132960.rmeta: /Users/sosokker/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pbkdf2-0.12.2/src/lib.rs
-
-/Users/sosokker/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pbkdf2-0.12.2/src/lib.rs:

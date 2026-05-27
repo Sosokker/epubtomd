@@ -10,6 +10,7 @@ pub(crate) fn extract_images(
     manifest: &HashMap<String, ManifestItem>,
     image_map: &HashMap<String, String>,
     output_dir: &Path,
+    opf_dir: &str,
 ) -> Result<usize, EpubError> {
     let images_dir = output_dir.join("images");
     std::fs::create_dir_all(&images_dir)
@@ -29,10 +30,17 @@ pub(crate) fn extract_images(
 
         let out_path = images_dir.join(out_name);
         if out_path.exists() {
+            extracted += 1;
             continue;
         }
 
-        let data = match archive.read_file(&item.href) {
+        let zip_path = if opf_dir.is_empty() {
+            item.href.clone()
+        } else {
+            format!("{}/{}", opf_dir, item.href)
+        };
+
+        let data = match archive.read_file(&zip_path) {
             Ok(d) => d,
             Err(_) => continue,
         };

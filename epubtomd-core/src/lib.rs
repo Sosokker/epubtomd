@@ -334,8 +334,12 @@ pub fn extract_images_after_conversion(
 ) -> Result<usize, EpubError> {
     let mut archive = reader::EpubArchive::open(epub_path)?;
     let opf_path = reader::find_opf_path(&mut archive)?;
+    let opf_dir = Path::new(&opf_path)
+        .parent()
+        .and_then(|p| p.to_str())
+        .unwrap_or("");
     let opf_bytes = archive.read_file(&opf_path)?;
     let opf_data = opf::parse_opf(&opf_bytes)?;
     let image_map = converter::build_image_map(&opf_data.manifest);
-    image::extract_images(&mut archive, &opf_data.manifest, &image_map, output_dir)
+    image::extract_images(&mut archive, &opf_data.manifest, &image_map, output_dir, opf_dir)
 }

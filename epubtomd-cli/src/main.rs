@@ -28,6 +28,10 @@ struct Cli {
     #[arg(short = 't', long)]
     toc_file: bool,
 
+    /// Disable YAML frontmatter in output files
+    #[arg(long)]
+    no_frontmatter: bool,
+
     /// Enable verbose logging
     #[arg(short = 'v', long)]
     verbose: bool,
@@ -63,14 +67,21 @@ fn main() -> anyhow::Result<()> {
         single_file: cli.single_file,
         no_images: cli.no_images,
         toc_file: cli.toc_file,
+        no_frontmatter: cli.no_frontmatter,
     };
 
+    if !cli.verbose {
+        eprintln!("Reading EPUB: {}", cli.epub_file.display());
+    }
     log::info!("Converting: {}", cli.epub_file.display());
     log::info!("Output dir: {}", output_dir.display());
 
     epubtomd_core::convert(&cli.epub_file, &output_dir, &options)?;
 
     if !options.no_images {
+        if !cli.verbose {
+            eprintln!("Extracting images...");
+        }
         log::info!("Extracting images...");
         let img_count =
             epubtomd_core::extract_images_after_conversion(&cli.epub_file, &output_dir)?;

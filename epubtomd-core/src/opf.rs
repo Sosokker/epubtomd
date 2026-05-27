@@ -20,6 +20,9 @@ pub(crate) struct OpfData {
     pub spine: Vec<String>,
     pub manifest: HashMap<String, ManifestItem>,
     pub ncx_id: Option<String>,
+    pub nav_id: Option<String>,
+    #[allow(dead_code)]
+    pub epub_version: String,
 }
 
 pub(crate) fn parse_opf(xml_bytes: &[u8]) -> Result<OpfData, EpubError> {
@@ -32,7 +35,9 @@ pub(crate) fn parse_opf(xml_bytes: &[u8]) -> Result<OpfData, EpubError> {
     let mut title: Option<String> = None;
     let mut author: Option<String> = None;
     let ncx_id: Option<String>;
+    let mut nav_id: Option<String> = None;
     let mut spine_toc: Option<String> = None;
+    let mut epub_version = String::from("2.0");
 
     let mut buf = Vec::new();
     let mut in_metadata = false;
@@ -59,12 +64,19 @@ pub(crate) fn parse_opf(xml_bytes: &[u8]) -> Result<OpfData, EpubError> {
                             spine_toc = Some(String::from_utf8_lossy(&attr.value).into_owned());
                         }
                     }
+                } else if name == "package" || name.ends_with(":package") {
+                    for attr in e.attributes().flatten() {
+                        if attr.key.as_ref() == b"version" {
+                            epub_version = String::from_utf8_lossy(&attr.value).into_owned();
+                        }
+                    }
                 }
 
                 if in_manifest && name == "item" {
                     let mut id = String::new();
                     let mut href = String::new();
                     let mut media_type = String::new();
+                    let mut properties = String::new();
 
                     for attr in e.attributes().flatten() {
                         match attr.key.as_ref() {
@@ -77,11 +89,17 @@ pub(crate) fn parse_opf(xml_bytes: &[u8]) -> Result<OpfData, EpubError> {
                             b"media-type" => {
                                 media_type = String::from_utf8_lossy(&attr.value).into_owned();
                             }
+                            b"properties" => {
+                                properties = String::from_utf8_lossy(&attr.value).into_owned();
+                            }
                             _ => {}
                         }
                     }
 
                     if !id.is_empty() {
+                        if properties == "nav" {
+                            nav_id = Some(id.clone());
+                        }
                         manifest.insert(id, ManifestItem { href, media_type });
                     }
                 }
@@ -144,6 +162,7 @@ pub(crate) fn parse_opf(xml_bytes: &[u8]) -> Result<OpfData, EpubError> {
                     let mut id = String::new();
                     let mut href = String::new();
                     let mut media_type = String::new();
+                    let mut properties = String::new();
 
                     for attr in e.attributes().flatten() {
                         match attr.key.as_ref() {
@@ -156,11 +175,17 @@ pub(crate) fn parse_opf(xml_bytes: &[u8]) -> Result<OpfData, EpubError> {
                             b"media-type" => {
                                 media_type = String::from_utf8_lossy(&attr.value).into_owned();
                             }
+                            b"properties" => {
+                                properties = String::from_utf8_lossy(&attr.value).into_owned();
+                            }
                             _ => {}
                         }
                     }
 
                     if !id.is_empty() {
+                        if properties == "nav" {
+                            nav_id = Some(id.clone());
+                        }
                         manifest.insert(id, ManifestItem { href, media_type });
                     }
                 }
@@ -198,5 +223,7 @@ pub(crate) fn parse_opf(xml_bytes: &[u8]) -> Result<OpfData, EpubError> {
         spine,
         manifest,
         ncx_id,
+        nav_id,
+        epub_version,
     })
 }

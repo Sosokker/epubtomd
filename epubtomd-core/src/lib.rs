@@ -1,11 +1,14 @@
 mod converter;
 mod error;
 mod image;
+mod nav;
 mod opf;
 mod reader;
-mod toc;
+pub mod toc;
 
 use std::path::Path;
+
+use serde::Serialize;
 
 use converter::Chapter;
 pub use error::EpubError;
@@ -14,6 +17,7 @@ pub struct ConvertOptions {
     pub single_file: bool,
     pub no_images: bool,
     pub toc_file: bool,
+    pub no_frontmatter: bool,
 }
 
 impl Default for ConvertOptions {
@@ -22,8 +26,17 @@ impl Default for ConvertOptions {
             single_file: false,
             no_images: false,
             toc_file: false,
+            no_frontmatter: false,
         }
     }
+}
+
+#[derive(Serialize)]
+struct Frontmatter<'a> {
+    title: Option<&'a str>,
+    author: Option<&'a str>,
+    chapter: usize,
+    chapter_title: &'a str,
 }
 
 pub fn convert(
@@ -46,36 +59,62 @@ pub fn convert(
         &mut archive,
         &opf_data,
         opf_dir,
-        &options,
+        options,
     )?;
 
     let toc_entries = if options.toc_file {
-        if let Some(ref ncx_id) = opf_data.ncx_id {
-            if let Some(ncx_href) = opf_data.manifest.get(ncx_id) {
-                let ncx_path = if opf_dir.is_empty() {
-                    ncx_href.href.clone()
-                } else {
-                    format!("{}/{}", opf_dir, ncx_href.href)
-                };
-                if archive.exists(&ncx_path) {
-                    let ncx_bytes = archive.read_file(&ncx_path)?;
-                    Some(toc::parse_ncx(&ncx_bytes)?)
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        }
+        resolve_toc(&mut archive, &opf_data, opf_dir)
     } else {
         None
     };
 
-    write_output(output_dir, &chapters, toc_entries.as_ref(), options)?;
+    write_output(output_dir, &chapters, toc_entries.as_ref(), &opf_data, options)?;
 
     Ok(())
+}
+
+fn resolve_toc(
+    archive: &mut reader::EpubArchive,
+    opf_data: &opf::OpfData,
+    opf_dir: &str,
+) -> Option<Vec<toc::TocEntry>> {
+    // Try EPUB3 nav.xhtml first
+    if let Some(ref nav_id) = opf_data.nav_id {
+        if let Some(nav_item) = opf_data.manifest.get(nav_id) {
+            let nav_path = resolve_opf_relative(opf_dir, &nav_item.href);
+            if archive.exists(&nav_path) {
+                if let Ok(nav_bytes) = archive.read_file(&nav_path) {
+                    if let Ok(entries) = nav::parse_nav(&nav_bytes) {
+                        return Some(entries);
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback to EPUB2 NCX
+    if let Some(ref ncx_id) = opf_data.ncx_id {
+        if let Some(ncx_item) = opf_data.manifest.get(ncx_id) {
+            let ncx_path = resolve_opf_relative(opf_dir, &ncx_item.href);
+            if archive.exists(&ncx_path) {
+                if let Ok(ncx_bytes) = archive.read_file(&ncx_path) {
+                    if let Ok(entries) = toc::parse_ncx(&ncx_bytes) {
+                        return Some(entries);
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn resolve_opf_relative(opf_dir: &str, href: &str) -> String {
+    if opf_dir.is_empty() {
+        href.to_string()
+    } else {
+        format!("{}/{}", opf_dir, href)
+    }
 }
 
 fn process_chapters(
@@ -84,6 +123,8 @@ fn process_chapters(
     opf_dir: &str,
     options: &ConvertOptions,
 ) -> Result<Vec<Chapter>, EpubError> {
+    use rayon::prelude::*;
+
     let image_map = converter::build_image_map(&opf_data.manifest);
     let converter = create_md_converter();
 
@@ -94,7 +135,15 @@ fn process_chapters(
         "application/xhtml",
     ];
 
-    let mut chapters = Vec::new();
+    // Phase 1: sequential read of all HTML content
+    struct RawChapter {
+        index: usize,
+        id: String,
+        href: String,
+        html: String,
+    }
+
+    let mut raw_chapters = Vec::new();
 
     for (idx, idref) in opf_data.spine.iter().enumerate() {
         let item = match opf_data.manifest.get(idref) {
@@ -106,45 +155,47 @@ fn process_chapters(
             continue;
         }
 
-        let href = if opf_dir.is_empty() {
-            item.href.clone()
-        } else {
-            format!("{}/{}", opf_dir, item.href)
-        };
+        let zip_path = resolve_opf_relative(opf_dir, &item.href);
 
-        let html_bytes = match archive.read_file(&href) {
+        let html_bytes = match archive.read_file(&zip_path) {
             Ok(b) => b,
             Err(_) => continue,
         };
 
-        let html = decode_html(&html_bytes, &href);
+        let html = lib_decode_html(&html_bytes, &zip_path);
 
-        let raw_markdown = converter::convert_chapter(
-            &html,
-            &item.href,
-            &image_map,
-            options.no_images,
-            &converter,
-        )?;
-
-        let title = converter::extract_title_from_html(&html)
-            .unwrap_or_else(|| format!("Chapter {}", idx + 1));
-
-        chapters.push(Chapter {
+        raw_chapters.push(RawChapter {
             index: idx + 1,
             id: idref.clone(),
             href: item.href.clone(),
-            title,
-            markdown: raw_markdown,
+            html,
         });
     }
 
-    if !options.no_images {
-        // Image extraction deferred — done after chapters are processed
-        if chapters.is_empty() {
-            return Ok(chapters);
-        }
-    }
+    // Phase 2: parallel HTML-to-Markdown conversion
+    let chapters: Vec<Chapter> = raw_chapters
+        .par_iter()
+        .map(|raw| {
+            let raw_markdown = converter::convert_chapter(
+                &raw.html,
+                &raw.href,
+                &image_map,
+                options.no_images,
+                &converter,
+            )?;
+
+            let title = converter::extract_title_from_html(&raw.html)
+                .unwrap_or_else(|| format!("Chapter {}", raw.index));
+
+            Ok(Chapter {
+                index: raw.index,
+                id: raw.id.clone(),
+                href: raw.href.clone(),
+                title,
+                markdown: raw_markdown,
+            })
+        })
+        .collect::<Result<Vec<Chapter>, EpubError>>()?;
 
     Ok(chapters)
 }
@@ -163,7 +214,7 @@ fn create_md_converter() -> htmd::HtmlToMarkdown {
         .build()
 }
 
-fn decode_html(bytes: &[u8], _path: &str) -> String {
+pub(crate) fn lib_decode_html(bytes: &[u8], _path: &str) -> String {
     if let Ok(s) = std::str::from_utf8(bytes) {
         return s.to_string();
     }
@@ -183,15 +234,16 @@ fn write_output(
     output_dir: &Path,
     chapters: &[Chapter],
     toc_entries: Option<&Vec<toc::TocEntry>>,
+    opf_data: &opf::OpfData,
     options: &ConvertOptions,
 ) -> Result<(), EpubError> {
     std::fs::create_dir_all(output_dir)
         .map_err(|e| EpubError::CreateDirFailed(output_dir.to_path_buf(), e))?;
 
     if options.single_file {
-        write_single_file(output_dir, chapters)?;
+        write_single_file(output_dir, chapters, opf_data, options)?;
     } else {
-        write_per_chapter(output_dir, chapters, toc_entries)?;
+        write_per_chapter(output_dir, chapters, toc_entries, opf_data, options)?;
     }
 
     if options.toc_file {
@@ -203,10 +255,25 @@ fn write_output(
     Ok(())
 }
 
+fn build_frontmatter(chapter: &Chapter, opf_data: &opf::OpfData) -> String {
+    let fm = Frontmatter {
+        title: opf_data.title.as_deref(),
+        author: opf_data.author.as_deref(),
+        chapter: chapter.index,
+        chapter_title: &chapter.title,
+    };
+    match serde_yaml::to_string(&fm) {
+        Ok(yaml) => format!("---\n{}---\n\n", yaml),
+        Err(_) => String::new(),
+    }
+}
+
 fn write_per_chapter(
     output_dir: &Path,
     chapters: &[Chapter],
     toc_entries: Option<&Vec<toc::TocEntry>>,
+    opf_data: &opf::OpfData,
+    options: &ConvertOptions,
 ) -> Result<(), EpubError> {
     for chapter in chapters {
         let title_slug = slugify(&chapter.title);
@@ -214,6 +281,11 @@ fn write_per_chapter(
         let out_path = output_dir.join(filename);
 
         let mut content = String::new();
+
+        if !options.no_frontmatter {
+            content.push_str(&build_frontmatter(chapter, opf_data));
+        }
+
         content.push_str(&format!("# {}\n\n", chapter.title));
         content.push_str(&chapter.markdown);
         content.push('\n');
@@ -237,9 +309,17 @@ fn write_per_chapter(
 fn write_single_file(
     output_dir: &Path,
     chapters: &[Chapter],
+    opf_data: &opf::OpfData,
+    options: &ConvertOptions,
 ) -> Result<(), EpubError> {
     let out_path = output_dir.join("book.md");
     let mut content = String::new();
+
+    if !options.no_frontmatter {
+        if let Some(first) = chapters.first() {
+            content.push_str(&build_frontmatter(first, opf_data));
+        }
+    }
 
     for chapter in chapters {
         content.push_str(&format!("# {}\n\n", chapter.title));
@@ -311,12 +391,9 @@ fn slugify(title: &str) -> String {
         })
         .collect();
 
-    let trimmed: String = result
+    let trimmed = result
         .chars()
-        .filter(|_| true)
-        .collect::<Vec<_>>()
-        .iter()
-        .fold(String::new(), |mut acc, &c| {
+        .fold(String::new(), |mut acc, c| {
             if c == '_' && acc.ends_with('_') {
                 acc
             } else {

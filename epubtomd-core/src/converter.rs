@@ -4,6 +4,7 @@ use crate::error::EpubError;
 
 pub(crate) struct Chapter {
     pub index: usize,
+    #[allow(dead_code)]
     pub id: String,
     pub href: String,
     pub title: String,

@@ -13,7 +13,9 @@ pub(crate) struct ManifestItem {
 
 #[derive(Debug)]
 pub(crate) struct OpfData {
+    #[allow(dead_code)]
     pub title: Option<String>,
+    #[allow(dead_code)]
     pub author: Option<String>,
     pub spine: Vec<String>,
     pub manifest: HashMap<String, ManifestItem>,
